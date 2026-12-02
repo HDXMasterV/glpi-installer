@@ -19,6 +19,8 @@
 # sesión y el avance se ve en pantalla. Por SSH o MeshCentral se sigue con: tail -f <registro>
 # Total aproximado: 1,5 a 3 horas. Usar cable de red y, en notebooks, el cargador conectado.
 # Si un salto falla, la subida se detiene y el equipo vuelve a arrancar normal.
+# Los repositorios de terceros (Chrome, Wazuh, PPAs...) se apartan durante la subida y no se reactivan
+# solos: al final el registro dice cuáles quedaron en el respaldo.
 # Registro: /var/log/subir-ubuntu-2404.log   Respaldo de /etc/apt: /var/backups/subir-ubuntu-2404/
 
 set -u
@@ -167,22 +169,28 @@ apt_ok() {
 
 # Repositorios de una versión sin soporte (21.04 o 21.10), que solo quedan en old-releases.
 fuentes_eol() {
-    local cod=$1 f
+    local cod=$1
     cat > /etc/apt/sources.list <<EOF
 deb $OLD $cod main restricted universe multiverse
 deb $OLD $cod-updates main restricted universe multiverse
 deb $OLD $cod-security main restricted universe multiverse
 deb $OLD $cod-backports main restricted universe multiverse
 EOF
-    # Los repositorios de terceros atados a esas versiones (PPAs) ya no existen: se apartan.
+}
+
+# Durante la subida solo se usan los repositorios de Ubuntu. Los de terceros (Chrome, Wazuh, PPAs...)
+# se apartan: con claves vencidas dejan índices viejos que piden versiones que ya no existen (404),
+# y además no deben subir programas como wazuh-agent por su cuenta. También se borran los índices
+# descargados para que apt no use los viejos.
+apartar_terceros() {
+    local f
     mkdir -p "$RESPALDO/sources.list.d"
     for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
         [ -e "$f" ] || continue
-        if grep -Ev '^[[:space:]]*#' "$f" | grep -Eqw 'hirsute|impish'; then
-            mv "$f" "$RESPALDO/sources.list.d/"
-            log "Repositorio de terceros apartado: $(basename "$f")"
-        fi
+        mv -f "$f" "$RESPALDO/sources.list.d/"
+        log "Repositorio de terceros apartado: $(basename "$f")"
     done
+    find /var/lib/apt/lists -maxdepth 1 -type f ! -name lock -delete 2>/dev/null
 }
 
 # Repositorios normales de una versión con soporte.
@@ -332,7 +340,7 @@ terminar() {
     f=$(grep -l 'disabled on upgrade to' /etc/apt/sources.list.d/* 2>/dev/null | xargs -r -n1 basename | paste -sd ' ' -)
     [ -n "$f" ] && log "Repositorios de terceros desactivados por la subida: $f"
     f=$(ls "$RESPALDO/sources.list.d" 2>/dev/null | paste -sd ' ' -)
-    [ -n "$f" ] && log "Repositorios de terceros apartados en $RESPALDO/sources.list.d: $f"
+    [ -n "$f" ] && log "Repositorios de terceros apartados en $RESPALDO/sources.list.d: $f (reactívalos a mano los que necesites; las claves viejas pueden estar vencidas)"
     detener
     rm -f "$ESTADO"/arranques-*
     log "=== LISTO: Ubuntu 24.04 ==="
@@ -370,6 +378,7 @@ paso() {
     fi
     parar_apt_automatico
     preparar_debconf
+    apartar_terceros
 
     case "$VER" in
         21.04) salto_apt hirsute impish ;;
